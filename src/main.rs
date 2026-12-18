@@ -4,6 +4,8 @@ mod utils;
 use gpui_kit::*;
 use page::{HomePage, LoginPage};
 
+const APP_NAME: &str = "洛禾产测工具";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Route {
     Login,
@@ -52,6 +54,10 @@ fn main() {
             let window_size = size(px(1280.), px(720.));
             open_window(
                 WindowOptions {
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(format!("{} {}", APP_NAME, env!("CARGO_PKG_VERSION")).into()),
+                        ..Default::default()
+                    }),
                     window_bounds: Some(WindowBounds::Windowed(bounds(
                         point(px(100.), px(100.)),
                         window_size,
@@ -61,6 +67,8 @@ fn main() {
                 },
                 cx,
                 |window, cx| {
+                    utils::apply_window_icon(window);
+
                     let app = cx.new(|cx| {
                         let login = cx.new(|cx| LoginPage::new(window, cx));
                         let home = cx.new(|_| HomePage::new());
