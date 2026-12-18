@@ -2532,11 +2532,15 @@ dependencies = [
 name = "gpui-hello"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "dirs 6.0.0",
  "dotenvy",
  "gpui-kit",
  "raw-window-handle",
  "reqwest 0.13.5",
  "serde",
+ "serde_json",
+ "sysinfo",
  "tokio",
  "windows 0.62.2",
 ]

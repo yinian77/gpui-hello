@@ -1,14 +1,16 @@
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     input::{Input, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::utils::credentials::{self, Credentials};
 use crate::utils::http;
 use crate::utils::navigate;
-use crate::{App, Route};
+use crate::{App, Route, SystemInfoState};
 
 #[derive(serde::Serialize)]
 struct LoginRequest {
@@ -21,23 +23,50 @@ pub(crate) struct LoginPage {
     password_input: Entity<InputState>,
     loading: bool,
     error: Option<String>,
+    remember: bool,
     app: Option<WeakEntity<App>>,
+    system_info: Option<Entity<SystemInfoState>>,
+    _system_info_subscription: Option<Subscription>,
 }
 
 impl LoginPage {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let saved = credentials::load();
+        let remember = saved.is_some();
+        let saved_username = saved.as_ref().map(|c| c.username.clone()).unwrap_or_default();
+        let saved_password = saved.as_ref().map(|c| c.password.clone()).unwrap_or_default();
+
         Self {
-            username_input: cx.new(|cx| InputState::new(window, cx).placeholder("请输入用户名")),
-            password_input: cx
-                .new(|cx| InputState::new(window, cx).placeholder("请输入密码").masked(true)),
+            username_input: cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder("请输入用户名");
+                state.set_value(saved_username, window, cx);
+                state
+            }),
+            password_input: cx.new(|cx| {
+                let mut state = InputState::new(window, cx)
+                    .placeholder("请输入密码")
+                    .masked(true);
+                state.set_value(saved_password, window, cx);
+                state
+            }),
             loading: false,
             error: None,
+            remember,
             app: None,
+            system_info: None,
+            _system_info_subscription: None,
         }
     }
 
-    pub(crate) fn set_router(&mut self, app: WeakEntity<App>) {
+    pub(crate) fn set_router(
+        &mut self,
+        app: WeakEntity<App>,
+        system_info: Entity<SystemInfoState>,
+        cx: &mut Context<Self>,
+    ) {
         self.app = Some(app);
+        self.system_info = Some(system_info.clone());
+        self._system_info_subscription = Some(cx.observe(&system_info, |_, _, cx| cx.notify()));
     }
 }
 
@@ -47,6 +76,18 @@ impl Render for LoginPage {
         let loading = self.loading;
         let error = self.error.clone();
         let password_masked = self.password_input.read(cx).presentation().is_masked();
+        let computer_name = self
+            .system_info
+            .as_ref()
+            .and_then(|entity| {
+                let state = entity.read(cx);
+                state
+                    .info
+                    .as_ref()
+                    .map(|info| info.host_name.clone())
+                    .filter(|name| !name.is_empty())
+            })
+            .unwrap_or_else(|| "读取中...".to_string());
 
         div()
             .size_full()
@@ -79,13 +120,19 @@ impl Render for LoginPage {
                                     .text_color(theme.foreground)
                                     .child("欢迎登录"),
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("洛禾产测工具"),
-                            ),
-                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .child("洛禾产测工具"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("电脑名称：{computer_name}")),
+                                    ),
+                            )
                     .child(
                         div()
                             .flex()
@@ -155,6 +202,23 @@ impl Render for LoginPage {
                                                     )),
                                             ),
                                     ),
+                            )
+                            .child(
+                                Checkbox::new("remember-credentials")
+                                    .label("记住账号密码")
+                                    .checked(self.remember)
+                                    .on_change({
+                                        let this = cx.weak_entity();
+                                        move |checked, _, cx| {
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.remember = *checked;
+                                                if !*checked {
+                                                    credentials::clear();
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
                             ),
                     )
                     .when_some(error, |this, error| {
@@ -195,15 +259,27 @@ impl Render for LoginPage {
                                 cx.notify();
 
                                 let app = this.app.clone();
+                                let remember = this.remember;
                                 cx.spawn(async move |this, cx| {
                                     let body = LoginRequest {
                                         username: username.clone(),
-                                        password,
+                                        password: password.clone(),
                                     };
 
                                     match http::post_json("/auth/login", &body).await {
                                         Ok(text) => {
                                             println!("登录接口返回: {text}");
+                                            if remember {
+                                                let credentials = Credentials {
+                                                    username: username.clone(),
+                                                    password: password.clone(),
+                                                };
+                                                if let Err(err) = credentials::save(&credentials) {
+                                                    eprintln!("保存登录信息失败: {err}");
+                                                }
+                                            } else {
+                                                credentials::clear();
+                                            }
                                             let _ = this.update(cx, |this, cx| {
                                                 this.loading = false;
                                                 this.error = None;

@@ -3,6 +3,7 @@ mod utils;
 
 use gpui_kit::*;
 use page::{HomePage, LoginPage};
+use utils::system_info::SystemInfo;
 
 const APP_NAME: &str = "洛禾产测工具";
 
@@ -10,6 +11,38 @@ const APP_NAME: &str = "洛禾产测工具";
 enum Route {
     Login,
     Home,
+}
+
+/// 全局唯一的系统信息状态：所有页面读同一份数据，刷新一次全部同步。
+#[derive(Default)]
+struct SystemInfoState {
+    info: Option<SystemInfo>,
+    error: Option<String>,
+    loading: bool,
+}
+
+impl SystemInfoState {
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.error = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = utils::system_info::collect();
+            let _ = this.update(cx, |state, cx| {
+                state.loading = false;
+                match result {
+                    Ok(info) => state.info = Some(info),
+                    Err(err) => state.error = Some(err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 struct App {
@@ -69,6 +102,7 @@ fn main() {
                 |window, cx| {
                     utils::apply_window_icon(window);
 
+                    let system_info = cx.new(|_| SystemInfoState::default());
                     let app = cx.new(|cx| {
                         let login = cx.new(|cx| LoginPage::new(window, cx));
                         let home = cx.new(|_| HomePage::new());
@@ -80,10 +114,17 @@ fn main() {
                         }
                     });
 
+                    // 启动时采集一次，之后任意页面都可以读取或刷新同一份数据
+                    system_info.update(cx, |state, cx| state.refresh(cx));
+
                     let weak = app.downgrade();
                     app.update(cx, |app, cx| {
-                        app.login.update(cx, |login, _| login.set_router(weak.clone()));
-                        app.home.update(cx, |home, _| home.set_router(weak.clone()));
+                        app.login.update(cx, |login, cx| {
+                            login.set_router(weak.clone(), system_info.clone(), cx)
+                        });
+                        app.home.update(cx, |home, cx| {
+                            home.set_router(weak.clone(), system_info.clone(), cx)
+                        });
                     });
 
                     app
