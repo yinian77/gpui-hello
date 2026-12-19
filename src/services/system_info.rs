@@ -1,5 +1,6 @@
 use sysinfo::System;
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SystemInfo {
     pub os: String,

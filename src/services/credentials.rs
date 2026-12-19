@@ -99,15 +99,15 @@ fn candidate_dirs() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
     if let Some(config) = dirs::config_dir() {
-        candidates.push(config.join(crate::APP_NAME));
+        candidates.push(config.join(crate::app::APP_NAME));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            candidates.push(parent.join(crate::APP_NAME));
+            candidates.push(parent.join(crate::app::APP_NAME));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join(crate::APP_NAME));
+        candidates.push(cwd.join(crate::app::APP_NAME));
     }
 
     candidates

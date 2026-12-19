@@ -1,21 +1,54 @@
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable,
-    button::{Button, ButtonVariants},
-    checkbox::Checkbox,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     input::{Input, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::utils::credentials::{self, Credentials};
-use crate::utils::http;
+use crate::app::{App, Route};
+use crate::services::credentials::{self, Credentials};
+use crate::services::http;
+use crate::state::{Admin, AuthState, SystemInfoState};
 use crate::utils::navigate;
-use crate::{App, Route, SystemInfoState};
 
 #[derive(serde::Serialize)]
 struct LoginRequest {
     username: String,
     password: String,
+}
+
+#[derive(serde::Deserialize)]
+struct LoginResponse {
+    code: i32,
+    data: Option<LoginData>,
+    message: Option<String>,
+    msg: Option<String>,
+    success: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct LoginData {
+    token: String,
+    admin: Admin,
+}
+
+fn parse_login_response(text: &str) -> Result<(String, Admin), String> {
+    let response: LoginResponse =
+        serde_json::from_str(text).map_err(|err| format!("解析登录返回失败: {err}"))?;
+
+    let ok = response.code == 0 && response.success.unwrap_or(true);
+    if !ok {
+        return Err(response
+            .message
+            .or(response.msg)
+            .unwrap_or_else(|| "登录失败".to_string()));
+    }
+
+    let data = response
+        .data
+        .ok_or_else(|| "登录返回缺少 data".to_string())?;
+    Ok((data.token, data.admin))
 }
 
 pub(crate) struct LoginPage {
@@ -26,6 +59,7 @@ pub(crate) struct LoginPage {
     remember: bool,
     app: Option<WeakEntity<App>>,
     system_info: Option<Entity<SystemInfoState>>,
+    auth_state: Option<Entity<AuthState>>,
     _system_info_subscription: Option<Subscription>,
 }
 
@@ -54,6 +88,7 @@ impl LoginPage {
             remember,
             app: None,
             system_info: None,
+            auth_state: None,
             _system_info_subscription: None,
         }
     }
@@ -62,10 +97,12 @@ impl LoginPage {
         &mut self,
         app: WeakEntity<App>,
         system_info: Entity<SystemInfoState>,
+        auth_state: Entity<AuthState>,
         cx: &mut Context<Self>,
     ) {
         self.app = Some(app);
         self.system_info = Some(system_info.clone());
+        self.auth_state = Some(auth_state);
         self._system_info_subscription = Some(cx.observe(&system_info, |_, _, cx| cx.notify()));
     }
 }
@@ -75,7 +112,11 @@ impl Render for LoginPage {
         let theme = cx.theme();
         let loading = self.loading;
         let error = self.error.clone();
+        let remember = self.remember;
         let password_masked = self.password_input.read(cx).presentation().is_masked();
+        let primary: Hsla = rgb(0x1890FF).into();
+        let primary_hover: Hsla = rgb(0x40A9FF).into();
+        let primary_active: Hsla = rgb(0x096DD9).into();
         let computer_name = self
             .system_info
             .as_ref()
@@ -204,21 +245,51 @@ impl Render for LoginPage {
                                     ),
                             )
                             .child(
-                                Checkbox::new("remember-credentials")
-                                    .label("记住账号密码")
-                                    .checked(self.remember)
-                                    .on_change({
-                                        let this = cx.weak_entity();
-                                        move |checked, _, cx| {
-                                            let _ = this.update(cx, |this, cx| {
-                                                this.remember = *checked;
-                                                if !*checked {
-                                                    credentials::clear();
-                                                }
-                                                cx.notify();
-                                            });
+                                div()
+                                    .id("remember-credentials")
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this: &mut LoginPage, _, _, cx| {
+                                        this.remember = !this.remember;
+                                        if !this.remember {
+                                            credentials::clear();
                                         }
-                                    }),
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .size_4()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(if remember {
+                                                primary
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .bg(if remember {
+                                                primary
+                                            } else {
+                                                theme.background
+                                            })
+                                            .when(remember, |this| {
+                                                this.child(
+                                                    Icon::new(IconName::Check)
+                                                        .with_size(px(12.))
+                                                        .text_color(white()),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.foreground)
+                                            .child("记住账号密码"),
+                                    ),
                             ),
                     )
                     .when_some(error, |this, error| {
@@ -235,7 +306,15 @@ impl Render for LoginPage {
                     })
                     .child(
                         Button::new("login")
-                            .primary()
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .color(primary)
+                                    .foreground(white())
+                                    .hover(primary_hover)
+                                    .active(primary_active),
+                            )
+                            .bg(primary)
+                            .text_color(white())
                             .w_full()
                             .label(if loading { "登录中..." } else { "登录" })
                             .loading(loading)
@@ -260,6 +339,7 @@ impl Render for LoginPage {
 
                                 let app = this.app.clone();
                                 let remember = this.remember;
+                                let auth_state = this.auth_state.clone();
                                 cx.spawn(async move |this, cx| {
                                     let body = LoginRequest {
                                         username: username.clone(),
@@ -269,24 +349,48 @@ impl Render for LoginPage {
                                     match http::post_json("/auth/login", &body).await {
                                         Ok(text) => {
                                             println!("登录接口返回: {text}");
-                                            if remember {
-                                                let credentials = Credentials {
-                                                    username: username.clone(),
-                                                    password: password.clone(),
-                                                };
-                                                if let Err(err) = credentials::save(&credentials) {
-                                                    eprintln!("保存登录信息失败: {err}");
+                                            match parse_login_response(&text) {
+                                                Ok((token, admin)) => {
+                                                    if let Some(auth_state) = auth_state {
+                                                        auth_state.update(cx, |state, cx| {
+                                                            state.set_login(token, admin, cx)
+                                                        });
+                                                    }
+                                                    if remember {
+                                                        let credentials = Credentials {
+                                                            username: username.clone(),
+                                                            password: password.clone(),
+                                                        };
+                                                        if let Err(err) =
+                                                            credentials::save(&credentials)
+                                                        {
+                                                            eprintln!("保存登录信息失败: {err}");
+                                                        }
+                                                    } else {
+                                                        credentials::clear();
+                                                    }
+                                                    let _ = this.update(cx, |this, cx| {
+                                                        this.loading = false;
+                                                        this.error = None;
+                                                        cx.notify();
+                                                    });
+                                                    if let Some(app) = app {
+                                                        navigate(
+                                                            &app,
+                                                            Route::Home,
+                                                            Some(username),
+                                                            cx,
+                                                        );
+                                                    }
                                                 }
-                                            } else {
-                                                credentials::clear();
-                                            }
-                                            let _ = this.update(cx, |this, cx| {
-                                                this.loading = false;
-                                                this.error = None;
-                                                cx.notify();
-                                            });
-                                            if let Some(app) = app {
-                                                navigate(&app, Route::Home, Some(username), cx);
+                                                Err(err) => {
+                                                    eprintln!("登录失败: {err}");
+                                                    let _ = this.update(cx, |this, cx| {
+                                                        this.loading = false;
+                                                        this.error = Some(err);
+                                                        cx.notify();
+                                                    });
+                                                }
                                             }
                                         }
                                         Err(err) => {
@@ -306,9 +410,15 @@ impl Render for LoginPage {
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("© 洛禾产测工具"),
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("© 洛禾产测工具"),
+                            ),
                     ),
             )
     }
