@@ -24,4 +24,10 @@ impl AuthState {
         self.admin = Some(admin);
         cx.notify();
     }
+
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        self.token.clear();
+        self.admin = None;
+        cx.notify();
+    }
 }

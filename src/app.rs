@@ -90,7 +90,9 @@ pub(crate) fn open_main_window(cx: &mut gpui_kit::App) {
                 app.login.update(cx, |login, cx| {
                     login.set_router(weak.clone(), system_info.clone(), auth_state.clone(), cx)
                 });
-                app.home.update(cx, |home, _| home.set_router(weak.clone()));
+                app.home.update(cx, |home, _| {
+                    home.set_router(weak.clone(), auth_state.clone())
+                });
             });
 
             app
